@@ -33,19 +33,54 @@ try {
     $crate = $povTypes | Where-Object FullName -eq 'PassiveTree.ShipCrate'
     $placing = @($crate.Fields | Where-Object { $_.Name -eq 'placing' -and $_.IsStatic -and $_.FieldType.FullName -eq 'ItemDrop/ItemData' })
     Require ($placing.Count -eq 1) 'ShipCrate.placing contract changed'
-    $progress = $povTypes | Where-Object FullName -eq 'PassiveTree.Progress'
-    $current = $progress.Properties | Where-Object Name -eq Current
-    Require ($current.GetMethod.IsPublic -and $current.GetMethod.IsStatic -and $current.PropertyType.FullName -eq 'PassiveTree.Progress') 'Progress.Current contract changed'
-    $stats = $progress.Fields | Where-Object Name -eq Stats
-    Require ($stats.IsPublic -and !$stats.IsStatic -and $stats.FieldType.FullName -eq 'PassiveTree.StatSet') 'Progress.Stats contract changed'
     $set = $povTypes | Where-Object FullName -eq 'PassiveTree.StatSet'
     $has = @($set.Methods | Where-Object {
-        $_.Name -eq 'Has' -and $_.IsPublic -and !$_.IsStatic -and $_.ReturnType.FullName -eq 'System.Boolean' -and
+        $_.Name -eq 'Has' -and !$_.IsStatic -and $_.HasBody -and $_.ReturnType.FullName -eq 'System.Boolean' -and
         $_.Parameters.Count -eq 1 -and $_.Parameters[0].ParameterType.FullName -eq 'PassiveTree.Stat'
     })
     Require ($has.Count -eq 1) 'StatSet.Has contract changed'
     $stat = $povTypes | Where-Object FullName -eq 'PassiveTree.Stat'
-    Require ($stat.IsEnum -and @($stat.Fields | Where-Object Name -eq ShipRepairAnywhere).Count -eq 1) 'ShipRepairAnywhere enum member missing'
+    $flag = $stat.Fields | Where-Object Name -eq ShipRepairAnywhere
+    Require ($stat.IsEnum -and $flag.HasConstant) 'ShipRepairAnywhere enum member missing'
+
+    # The repair branch should read this effect from local progress. An allocated node alone is insufficient.
+    $check = Method 'PassiveTree.ShipNoStation/Check' 'Prefix' 'System.Boolean' @('Player','Piece','System.Boolean&')
+    $il = $check.Body.Instructions
+    $repairCall = @($il | Where-Object {
+        [string]$_.Operand -eq $has[0].FullName -and $_.Previous.OpCode.Name -in @('ldc.i4', 'ldc.i4.s') -and
+        $_.Previous.Operand -eq $flag.Constant
+    })
+    $nativeOperands = @($il | ForEach-Object { [string]$_.Operand })
+    Require ($nativeOperands -contains 'Player Player::m_localPlayer' -and
+        $nativeOperands -contains 'System.Boolean PassiveTree.ShipNoStation::repairing' -and
+        $repairCall.Count -eq 1) 'PoV ship repair no longer tests the local ShipRepairAnywhere effect'
+
+    $facade = $pov.GetType('Valheiman.Api.Pov')
+    $statsApi = $pov.GetType('Valheiman.Api.Stats')
+    Require ($facade.IsPublic -and $statsApi.IsPublic) 'Incomplete public stats API'
+    $capability = Method 'Valheiman.Api.Pov' 'Has' 'System.Boolean' @('System.String')
+    $statsFeature = $facade.Methods | Where-Object Name -eq '.cctor'
+    Require ($capability.IsPublic -and $statsFeature.Body.Instructions.Operand -contains 'stats') 'Missing public stats capability'
+    $apiHas = Method 'Valheiman.Api.Stats' 'Has' 'System.Boolean' @('System.String')
+    $get = Method 'Valheiman.Api.Stats' 'Get' 'System.Single' @('System.String')
+    $apiOperands = @($get.Body.Instructions | ForEach-Object { [string]$_.Operand })
+    # Compare the stat source used by the two PoV paths, irrespective of field or getter.
+    $statSources = @($get.Body.Instructions.Operand | Where-Object {
+        $_.DeclaringType.FullName -eq 'PassiveTree.Progress' -and
+        ($_.FieldType.FullName -eq $set.FullName -or $_.ReturnType.FullName -eq $set.FullName)
+    })
+    $progressGetter = 'PassiveTree.Progress PassiveTree.Progress::get_Current()'
+    $statGetter = 'System.Single PassiveTree.StatSet::Get(PassiveTree.Stat)'
+    Require ($apiHas.IsPublic -and $apiHas.Body.Instructions.Operand.FullName -contains $get.FullName -and
+        $apiOperands -contains $progressGetter -and $nativeOperands -contains $progressGetter -and
+        $statSources.Count -eq 1 -and $nativeOperands -contains $statSources[0].FullName -and
+        $apiOperands -contains $statGetter -and $has[0].Body.Instructions.Operand.FullName -contains $statGetter) 'Public stats API and native ship repair use different stat sources'
+    foreach ($predicate in @($apiHas, $has[0])) {
+        $positive = @($predicate.Body.Instructions | Where-Object {
+            $_.OpCode.Name -eq 'cgt' -and $_.Previous.OpCode.Name -eq 'ldc.r4' -and $_.Previous.Operand -eq 0
+        })
+        Require ($positive.Count -eq 1) "Active stat threshold changed in $($predicate.FullName)"
+    }
 
     # Match the exact source IL operations used by the production packing transpiler.
     $calls = @{}

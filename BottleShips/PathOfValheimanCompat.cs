@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using BepInEx.Bootstrap;
@@ -123,24 +122,23 @@ internal static class PathOfValheimanCompat
 
     private static Func<bool> CreateFreeRepairReader(Assembly assembly)
     {
-        Type progress = assembly.GetType("PassiveTree.Progress", throwOnError: true)!;
-        Type stats = assembly.GetType("PassiveTree.StatSet", throwOnError: true)!;
-        Type stat = assembly.GetType("PassiveTree.Stat", throwOnError: true)!;
-        MethodInfo? current = progress.GetProperty("Current", BindingFlags.Public | BindingFlags.Static)?.GetGetMethod();
-        FieldInfo? statsField = progress.GetField("Stats", BindingFlags.Public | BindingFlags.Instance);
-        MethodInfo? has = stats.GetMethod("Has", BindingFlags.Public | BindingFlags.Instance, null, new[] { stat }, null);
-        if (current?.ReturnType != progress || statsField?.FieldType != stats || has?.ReturnType != typeof(bool) || !stat.IsEnum)
-            throw new MissingMemberException("PassiveTree.Progress.Current / Stats / StatSet.Has(Stat)");
+        var hasFeature = BindPublicHas(assembly, "Valheiman.Api.Pov");
+        if (!hasFeature("stats"))
+            throw new NotSupportedException("Path of Valheiman does not provide the stats feature.");
 
-        object flag = Enum.Parse(stat, "ShipRepairAnywhere", ignoreCase: false);
-        var value = Expression.Variable(progress, "progress");
-        var set = Expression.Variable(stats, "stats");
-        return Expression.Lambda<Func<bool>>(Expression.Block(new[] { value, set },
-            Expression.Assign(value, Expression.Call(current)),
-            Expression.AndAlso(Expression.NotEqual(value, Expression.Constant(null, progress)),
-                Expression.Block(Expression.Assign(set, Expression.Field(value, statsField)),
-                    Expression.AndAlso(Expression.NotEqual(set, Expression.Constant(null, stats)),
-                        Expression.Call(set, has, Expression.Constant(flag, stat))))))).Compile();
+        var hasStat = BindPublicHas(assembly, "Valheiman.Api.Stats");
+        return () => hasStat("ShipRepairAnywhere");
+    }
+
+    private static Func<string, bool> BindPublicHas(Assembly assembly, string typeName)
+    {
+        Type? type = assembly.GetType(typeName);
+        MethodInfo? method = type?.GetMethod("Has",
+            BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly | BindingFlags.ExactBinding,
+            null, new[] { typeof(string) }, null);
+        if (type?.IsVisible != true || method == null || method.ReturnType != typeof(bool) || method.ContainsGenericParameters)
+            throw new MissingMethodException(typeName, "Has(string)");
+        return (Func<string, bool>)method.CreateDelegate(typeof(Func<string, bool>));
     }
 
     private static MethodInfo RequireMethod(Assembly assembly, string typeName, string name, Type result, params Type[] parameters)

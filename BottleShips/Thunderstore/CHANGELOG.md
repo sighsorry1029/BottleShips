@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.21
+
+- Restored support for Path of Valheiman's *Mending at Sea* through its public stats API. While the effect is active, you can repair ships without Wood, even in boiling water.
+- If your version of Path of Valheiman lacks the stats API, the usual BottleShips repair rules apply.
+
 ## 1.1.20
 
 - Dropped bottles can now roll down slopes.

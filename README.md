@@ -103,7 +103,7 @@ Launch the game once to generate `BepInEx/config/sighsorry.BottleShips.cfg`. The
 
 - With **RockTheBoat** installed, BottleShips disables its exploration radius multiplier, ship power multiplier, and power paddling. Vehicle pins and Wood repairs remain available.
 - **Expand World Data** custom regions automatically use the boiling-water repair rule wherever the water deals Ashlands heat damage.
-- **Path of Valheiman** supplies free repairs while *Mending at Sea* is active. Its area repair skips ships that need Wood or are blocked by the boiling-water rule. Anchoring stops power paddling. If *Harbor Mark* shows duplicate ship markers, turn off `Enable Vehicle Map Pins` in BottleShips.
+- **Path of Valheiman.** BottleShips waives the Wood cost and boiling-water restriction while PoV's public stats API reports *Mending at Sea* active. Older PoV versions without that API use the usual BottleShips repair rules. Area repair skips ships that need Wood or are blocked by the boiling-water rule. Anchoring stops power paddling. If *Harbor Mark* shows duplicate ship markers, turn off `Enable Vehicle Map Pins` in BottleShips.
 - **Open Shipyard** packs a ship and its cargo into a Path of Valheiman crate. For a BottleShips ship, enable `Can Be Removed`, assign a `Build Station`, and pack outside its range. The default `None` leaves crate packing unavailable.
 
 ## Translations and credits

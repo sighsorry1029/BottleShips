@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Threading;
@@ -107,12 +106,15 @@ namespace BottleShipsCompatChecks
         private static MethodInfo Method(string name) => AccessTools.DeclaredMethod(typeof(PathOfValheimanCompat), name);
         private static object? Invoke(string name, params object?[] args) => Method(name).Invoke(null, args);
         private static void Set(string name, object value) => typeof(PathOfValheimanCompat).GetField(name, BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, value);
-        private static Harmony Reset(bool loaded = true, string? failPatch = null)
+        private static Harmony Reset(bool loaded = true, string? failPatch = null, bool statsAvailable = true)
         {
             PathOfValheimanCompat.Shutdown(); Chainloader.PluginInfos.Clear();
             BottleShipsPlugin.BottleShipsLogger.Warnings.Clear();
             Player.m_localPlayer = new Player(); PassiveTree.Progress.Current = new PassiveTree.Progress();
             PassiveTree.ShipCrate.SetPlacing(null);
+            Valheiman.Api.Pov.StatsAvailable = statsAvailable;
+            Valheiman.Api.Pov.Calls = Valheiman.Api.Stats.Calls = 0;
+            Valheiman.Api.Stats.ThrowOnRead = false;
             if (loaded) Chainloader.PluginInfos[PathOfValheimanCompat.PluginGuid] = new PluginInfo { Instance = new PassiveTree.Plugin() };
             var harmony = new Harmony { FailPatch = failPatch };
             PathOfValheimanCompat.Initialize(harmony);
@@ -159,16 +161,58 @@ namespace BottleShipsCompatChecks
             Check(!code.Any(c => c.Calls(Method("CaptureCratePayment"))), label + ": no partial injection");
         }
 
+        private sealed class RepairApiAssembly : Assembly
+        {
+            internal readonly Dictionary<string, Type> Types = new();
+            public override Type? GetType(string name, bool throwOnError, bool ignoreCase)
+            {
+                if (Types.TryGetValue(name, out var type)) return type;
+                if (throwOnError) throw new TypeLoadException(name);
+                return null;
+            }
+        }
+
+        private static void CheckRepairApiShapes()
+        {
+            var assembly = new RepairApiAssembly();
+            CheckReaderRejected(assembly, "PoV without a public stats API cannot grant free repair");
+            assembly.Types["Valheiman.Api.Pov"] = typeof(Valheiman.Api.Pov);
+            CheckReaderRejected(assembly, "A missing Stats API cannot grant free repair");
+            assembly.Types.Remove("Valheiman.Api.Pov");
+            assembly.Types["Valheiman.Api.Stats"] = typeof(Valheiman.Api.Stats);
+            CheckReaderRejected(assembly, "A missing capability API cannot grant free repair");
+            assembly.Types["Valheiman.Api.Pov"] = typeof(Valheiman.Api.Pov);
+            assembly.Types["Valheiman.Api.Stats"] = typeof(string);
+            CheckReaderRejected(assembly, "A missing public Has method cannot grant free repair");
+        }
+
+        private static void CheckReaderRejected(Assembly assembly, string label)
+        {
+            bool rejected = false;
+            try { Invoke("CreateFreeRepairReader", assembly); }
+            catch (TargetInvocationException error) when (error.InnerException is MissingMemberException)
+            {
+                rejected = true;
+            }
+            Check(rejected, label);
+        }
+
         public static string Run()
         {
             var harmony = Reset(loaded: false);
             Check(!PathOfValheimanCompat.IsLoaded && !PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Missing plugin leaves compatibility inactive");
             Check(harmony.Active.Count == 0, "Missing plugin installs no dynamic patches");
+            harmony = Reset(statsAvailable: false);
+            PassiveTree.Progress.Current!.Stats!.Value = 1;
+            Check(!PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!) && Valheiman.Api.Stats.Calls == 0,
+                "An unavailable stats feature leaves free repair off even if character stats exist");
+            Check(harmony.Active.Count == 4, "An unavailable stats feature leaves mass and crate patch pairs active");
             harmony = Reset();
             Check(PathOfValheimanCompat.IsLoaded && harmony.Active.Count == 4, "Present plugin registers mass and crate patch pairs");
             PassiveTree.Progress.Current!.Stats!.Value = 1;
             Check(PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Active stat grants local free repair");
             Check(!PathOfValheimanCompat.HasFreeShipRepair(new Player()) && !PathOfValheimanCompat.HasFreeShipRepair(null!), "Stat is never borrowed by remote or missing player");
+            Check(Valheiman.Api.Stats.Calls == 1, "Remote and missing players do not query the local stats API");
             PassiveTree.Progress.Current.Stats.Value = 0;
             Check(!PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Disabled or refunded stat removes free repair immediately");
             PassiveTree.Progress.Current.Stats = null;
@@ -177,10 +221,17 @@ namespace BottleShipsCompatChecks
             Check(!PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Null progress is inactive");
             PassiveTree.Progress.Current = new() { Stats = new() { Value = 1 } };
             Check(PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Reader observes replacement progress rather than caching a character");
-            Set("_hasFreeShipRepair", (Func<bool>)(() => throw new InvalidOperationException("API unavailable")));
+            Check(Valheiman.Api.Pov.Calls == 1, "The stats capability is checked once at initialization");
+            var previousPlayer = Player.m_localPlayer!;
+            Player.m_localPlayer = new Player();
+            Check(!PathOfValheimanCompat.HasFreeShipRepair(previousPlayer) && PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer),
+                "A local player change transfers access to the new character");
+            Valheiman.Api.Stats.ThrowOnRead = true;
             Check(!PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!), "Reader failure falls back to paid repair");
+            Valheiman.Api.Stats.ThrowOnRead = false;
             Check(!PathOfValheimanCompat.HasFreeShipRepair(Player.m_localPlayer!) && BottleShipsPlugin.BottleShipsLogger.Warnings.Count == 1, "Failed reader is disabled and warns once");
             Reset();
+            CheckRepairApiShapes();
             object?[] outer = { 0 }; Invoke("BeginMassRepair", outer);
             Check(PathOfValheimanCompat.IsMassRepairActive && (int)outer[0]! == 0, "Mass scope records previous depth");
             object?[] inner = { 0 }; Invoke("BeginMassRepair", inner);
@@ -282,9 +333,8 @@ namespace PassiveTree
 {
     using BottleShipsCompatChecks;
     public sealed class Plugin { }
-    public enum Stat { ShipRepairAnywhere }
-    public sealed class StatSet { public float Value; public bool Has(Stat stat) => Value > 0; }
-    public sealed class Progress { public static Progress? Current { get; set; } public StatSet? Stats = new(); }
+    public sealed class StatSet { public float Value; }
+    public sealed class Progress { public static Progress? Current { get; set; } public StatSet? Stats { get; set; } = new(); }
     public static class Conveniences
     {
         private static class Player_Repair_Mass { private static void Postfix(Player player, ItemDrop.ItemData tool, Piece piece) { } }
@@ -296,6 +346,32 @@ namespace PassiveTree
         public static void SetPlacing(ItemDrop.ItemData? item) => placing = item!;
         private static bool Pack(Player player, Piece piece, Ship ship) => true;
         private static class Created { private static void Postfix(Piece piece) { } }
+    }
+}
+
+namespace Valheiman.Api
+{
+    public static class Pov
+    {
+        internal static bool StatsAvailable;
+        internal static int Calls;
+        public static bool Has(string feature)
+        {
+            Calls++;
+            return feature == "stats" && StatsAvailable;
+        }
+    }
+
+    public static class Stats
+    {
+        internal static int Calls;
+        internal static bool ThrowOnRead;
+        public static bool Has(string name)
+        {
+            Calls++;
+            if (ThrowOnRead) throw new InvalidOperationException("Stats unavailable");
+            return name == "ShipRepairAnywhere" && PassiveTree.Progress.Current?.Stats?.Value > 0;
+        }
     }
 }
 
